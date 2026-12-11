@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy1.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -48,7 +48,11 @@ jobs:
       - name: Decidir se publica
         id: pub
         run: |
-          if [ "${{ steps.baixar.outputs.novos }}" != "0" ] || [ "${{ steps.geo.outputs.geo }}" != "0" ] || [ "${{ github.event_name }}" != "schedule" ]; then echo "sim=1" >> $GITHUB_OUTPUT; else echo "sim=0" >> $GITHUB_OUTPUT; fi
+          # Último dia que está no ar (se a publicação anterior falhou, a página fica para trás)
+          NO_AR=$(curl -fsS --max-time 20 "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data/meta.json" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("last",""))' 2>/dev/null || echo "")
+          GUARDADO=$(ls dados/diarios | tail -1 | cut -c1-10)
+          echo "no ar: ${NO_AR:-?} | guardado: $GUARDADO"
+          if [ "${{ steps.baixar.outputs.novos }}" != "0" ] || [ "${{ steps.geo.outputs.geo }}" != "0" ] || [ "${{ github.event_name }}" != "schedule" ] || [ "$NO_AR" != "$GUARDADO" ]; then echo "sim=1" >> $GITHUB_OUTPUT; else echo "sim=0" >> $GITHUB_OUTPUT; fi
 
       - name: Gerar dados da página (valida o arquivo novo)
         if: steps.pub.outputs.sim == '1'
@@ -73,6 +77,15 @@ jobs:
         with:
           path: site
 
-      - id: deploy
+      - id: deploy1
         uses: actions/deploy-pages@v4
         if: steps.pub.outputs.sim == '1'
+        continue-on-error: true
+
+      - name: Esperar antes de tentar publicar de novo
+        if: steps.pub.outputs.sim == '1' && steps.deploy1.outcome == 'failure'
+        run: sleep 60
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
+        if: steps.pub.outputs.sim == '1' && steps.deploy1.outcome == 'failure'
